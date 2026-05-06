@@ -26,61 +26,85 @@ var (
 var indexPage string
 
 func (s *server) handlerIndex(w http.ResponseWriter, r *http.Request) {
+    ctx, span := tracer.Start(r.Context(), "handler.index")
+    defer span.End()
+    r = r.WithContext(ctx)
+
 	w.Header().Set("Content-Type", "text/html")
 	io.WriteString(w, indexPage)
 }
 
 func (s *server) handlerLogin(w http.ResponseWriter, r *http.Request) {
+    ctx, span := tracer.Start(r.Context(), "handler.login")
+    defer span.End()
+    r = r.WithContext(ctx)
+
 	w.WriteHeader(http.StatusOK)
 }
 
 func (s *server) handlerShortenLink(w http.ResponseWriter, r *http.Request) {
+    ctx, span := tracer.Start(r.Context(), "handler.shorten_link")
+    defer span.End()
+    r = r.WithContext(ctx)
+
 	user, ok := r.Context().Value(UserContextKey).(string)
 	if !ok || user == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		httpError(r.Context(), w, http.StatusUnauthorized, errors.New("unauthorized"))
 		return
 	}
+
 	longURL := r.FormValue("url")
 	if longURL == "" {
-		http.Error(w, "missing url parameter", http.StatusBadRequest)
+		httpError(r.Context(), w, http.StatusBadRequest, errors.New("missing URL parameter"))
 		return
 	}
-	fmt.Println("Shortening URL:", longURL)
+
 	u, err := url.Parse(longURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		http.Error(w, "invalid URL: must include scheme (http/https) and host", http.StatusBadRequest)
+		httpError(r.Context(), w, http.StatusBadRequest, errors.New("invalid URL: must include scheme and host"))
 		return
 	}
-	fmt.Printf("Parsed URL: scheme=%s, host=%s\n", u.Scheme, u.Host)
-	if err := checkDestination(longURL); err != nil {
-		http.Error(w, fmt.Sprintf("invalid target URL: %v", err), http.StatusBadRequest)
+
+	if err := checkDestination(r.Context(), longURL); err != nil {
+		httpError(r.Context(), w, http.StatusBadRequest, fmt.Errorf("invalid target URL: %w", err))
 		return
 	}
+
 	shortCode, err := s.store.Create(r.Context(), longURL)
 	if err != nil {
-		http.Error(w, "failed to shorten URL", http.StatusInternalServerError)
+		httpError(r.Context(), w, http.StatusInternalServerError, err)
 		return
 	}
-	fmt.Printf("Generated short code: %s for URL: %s\n", shortCode, longURL)
+
+	s.logger.Info("Successfully generated short code",
+		"short_code", shortCode,
+		"long_url", longURL,
+	)
+
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusCreated)
 	io.WriteString(w, shortCode)
 }
 
 func (s *server) handlerRedirect(w http.ResponseWriter, r *http.Request) {
+    ctx, span := tracer.Start(r.Context(), "handler.redirect")
+    defer span.End()
+    r = r.WithContext(ctx)
+
 	longURL, err := s.store.Lookup(r.Context(), r.PathValue("shortCode"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "not found", http.StatusNotFound)
+			httpError(r.Context(), w, http.StatusNotFound, errors.New("not found"))
 		} else {
-			fmt.Printf("failed to lookup URL: %v\n", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			httpError(r.Context(), w, http.StatusInternalServerError, err)
 		}
 		return
 	}
+
 	_, _ = bcrypt.GenerateFromPassword([]byte(longURL), bcrypt.DefaultCost)
-	if err := checkDestination(longURL); err != nil {
-		http.Error(w, "destination unavailable", http.StatusBadGateway)
+
+	if err := checkDestination(r.Context(), longURL); err != nil {
+		httpError(r.Context(), w, http.StatusBadGateway, fmt.Errorf("destination unavailable: %w", err))
 		return
 	}
 
@@ -92,10 +116,13 @@ func (s *server) handlerRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handlerListURLs(w http.ResponseWriter, r *http.Request) {
+    ctx, span := tracer.Start(r.Context(), "handler.list_urls")
+    defer span.End()
+    r = r.WithContext(ctx)
+
 	codes, err := s.store.List(r.Context())
 	if err != nil {
-		fmt.Printf("failed to list URLs: %v\n", err)
-		http.Error(w, "failed to list URLs", http.StatusInternalServerError)
+		httpError(r.Context(), w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -103,7 +130,11 @@ func (s *server) handlerListURLs(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(codes)
 }
 
-func (s *server) handlerStats(w http.ResponseWriter, _ *http.Request) {
+func (s *server) handlerStats(w http.ResponseWriter, r *http.Request) {
+    ctx, span := tracer.Start(r.Context(), "handler.stats")
+    defer span.End()
+    r = r.WithContext(ctx)
+
 	redirectsMu.Lock()
 	snapshot := redirects
 	redirectsMu.Unlock()

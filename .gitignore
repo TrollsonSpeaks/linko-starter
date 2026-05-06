@@ -3,3 +3,12 @@ linko
 *~
 vendor/
 *.log
+*.gz
+
+# profiling files
+*.prof
+*.svg
+*.pprof.txt
+
+# macOS
+.DS_Store
